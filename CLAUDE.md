@@ -34,6 +34,8 @@ GitHub: mohit-coded/tech-crm (private), main branch
 - **Template for wrapping any third-party API (established with Twilio, Phase 5a):** define an injectable interface (`SmsSender`), bind the real implementation to it as a lazy container singleton (a closure, not eagerly constructed at boot) in `AppServiceProvider::register()`, and have the rest of the app depend on the interface — never a static facade. "Lazy" matters here: the closure only runs (constructing the real SDK client) when something actually resolves the interface, so as long as tests bind a fake to the same interface *before* anything resolves it, the real client/credentials are never touched and no test can accidentally make a live network call. See `App\Services\SmsSender`/`TwilioSmsSender`/`SmsSendResult` and `Tests\Fakes\FakeSmsSender`. Apply the same shape to the next third-party integration (email, FB Lead Ads, etc.) rather than reaching for a facade or a `new Client(...)` inline.
 - **Template for cancelling a running sequence of queued jobs (established with `SendCampaignStep`, Phase 6 Stage 2):** don't try to un-queue or delete a pending delayed job — there's no reliable handle for that once it's been dispatched. Instead, give the record the job acts on a live status flag (e.g. `CampaignEnrollment.status`), and have every job in the sequence re-fetch that record fresh from the DB as the first thing `handle()` does, then no-op immediately if the status is no longer what the job expects. Never trust `$this->someModel` as passed into the constructor for this check — it's a possibly-stale snapshot from whenever the job was dispatched (serialized, or just an in-memory copy if `handle()` is called directly in a test), not the live value. "Cancelling" the sequence then just means flipping that one flag; every already-queued future job harmlessly no-ops on its own when it eventually runs. Apply this same shape to any future multi-step delayed/queued sequence (e.g. a nurture drip, a multi-touch reminder chain) rather than inventing a way to reach into the queue and remove a specific pending job.
 - **Stale-relation gotcha (hit building `EnrollContactsOnStageEntry`, Phase 6 Stage 3):** after calling a method that updates a model's own attribute in place — `moveToStage()` updating `pipeline_stage_id` via `$this->update()` is the concrete case — don't trust an already-accessed relation on that *same in-memory instance* anywhere later in the same request/listener/job chain, even indirectly (e.g. the same object reused across two dispatches of the same event). Eloquent caches a `BelongsTo`/etc. relation the first time it's accessed and `update()` doesn't invalidate that cache, so `$model->someRelation` can keep returning the pre-update related row instead of the one the updated foreign key now points to. This bit the listener directly: it read `$opportunity->stage?->name` to get the newly-entered stage's name, but on a `moveToStage()` call that stage relation had already been cached (from `stage_id` before the move) by an earlier access — e.g. the same listener already having run once for that opportunity's *creation* — so it silently read the stage being moved *out of* instead of the one moved *into*. The fix, and the reusable lesson: look the related row up fresh by the id you actually have in hand (here, `PipelineStage::find($event->newStageId)`) rather than walking a relation off a model instance whose attributes changed underneath it — `$model->fresh()->someRelation` also works, but a direct fresh `Model::find($id)` on the id you already have is simpler when you don't need the rest of the model reloaded too. Caught by `CampaignTriggerTest`'s `moveToStage()` case failing against a listener that looked correct in isolation — worth remembering any time an event fired *after* an in-place `update()` needs to read the post-update related state through a relation.
+- **Any test that uses a hard-coded date must freeze the clock** with `Carbon::setTestNow(...)` in `setUp()`, and reset it with `Carbon::setTestNow()` in `tearDown()`. A fixed date like `2026-10-05` is "the future" only until the real calendar passes it, and then a test that passed for months starts failing (or, worse, keeps passing for the wrong reason) with no code change at all. This bit twice: `AvailabilitySlotCalculatorTest`'s fixed-date cases started failing one by one as their dates went by (fixed in 54aee31), and `FunnelBookingTest`'s `bookingDate()` (2026-10-05) had quietly gone into the past and was only still passing *because of* the past-date booking bug (see "Booking: past slots excluded on every date" below). Fixing that bug would have broken most of the file had its clock not been frozen. A test that needs a different "now" (e.g. a "today" case) calls `setTestNow()` itself, overriding the `setUp()` value. Tests that create rows directly and never go through anything that compares against "now" (e.g. `AppointmentActiveSlotUniqueIndexTest`) don't need it.
+- **Tests that skip middleware can't catch route-placement or cross-site-cookie bugs.** `actingAs()` bypasses the session/auth middleware entirely (see the Kanban routing gotcha above), and Laravel skips CSRF verification while running tests, so a route in the wrong middleware group, or one that depends on a cookie a real browser won't send cross-site (SameSite=lax from an iframe; see the embed widget section below), still passes a normal feature test. These need either a test that runs the real middleware itself (e.g. `FunnelEmbedTest::test_csrf_exemption_covers_only_funnel_submissions`, which instantiates `ValidateCsrfToken` directly), real HTTP requests (curl against a running server, which is how the FrameGuard headers were verified), or a manual browser check. Treat "the feature test passes" as not proving anything about middleware or cookies.
 
 ## Frontend Design System
 
@@ -378,7 +380,9 @@ below.
   at `duration_minutes` intervals (never one that would extend past
   `end_time`), excludes slots overlapping a non-cancelled
   `Appointment` via proper interval overlap (not exact-match), and
-  excludes already-past slots when the date is today. All math runs
+  excludes already-past slots when the date is today (**since changed:
+  already-started slots are now excluded on every date, not only today
+  — see "Booking: past slots excluded on every date" below**). All math runs
   in the resolved timezone (calendar → location → UTC fallback chain
   — the final `?? 'UTC'` is defensive: `locations.timezone` is `NOT
   NULL DEFAULT 'UTC'` and `calendars.location_id` is required, so
@@ -1546,3 +1550,199 @@ below.
   `FunnelControllerTest` (setting an offer code, seeing it on the edit
   page, clearing it back to `null`). The full suite (193 tests),
   including every existing tenant-isolation test, passed unmodified.
+
+### Embeddable funnel widget + clickjacking protection (post-Phase 9 addition)
+- **What it is:** `GET /f/{slug}/embed` (`FunnelPublicController@embed`,
+  named `funnels.public.embed`) renders the same funnel headline/lead
+  form as `show()` with no page chrome. `public/embed.js` injects it as
+  an iframe on a client's own website, and the funnel edit page shows a
+  copy-paste snippet for it. Same `publishedFunnel()` resolution as every
+  other public funnel route, so unpublished/nonexistent slugs 404
+  identically. The form is the shared `funnels/_lead-form.blade.php`
+  partial and posts to the same `store()` endpoint as the full page.
+- **Clickjacking protection is now app-wide, and that's a change from
+  before, not a restatement of a default.** Laravel's default `web`
+  middleware group does **not** include `FrameGuard`, so until this
+  feature *every* page in the app (dashboard, login, admin CRUD) could
+  be framed by any site. `bootstrap/app.php` now appends
+  `\Illuminate\Http\Middleware\FrameGuard::class` to the `web` group
+  (`$middleware->web(append: [...])`), which sends `X-Frame-Options:
+  SAMEORIGIN` on every `web.php` response. Exactly one route opts out —
+  `funnels.public.embed`, via `->withoutMiddleware(FrameGuard::class)`
+  in `routes/web.php` — because it's the only page meant to be framed
+  cross-origin. Opting a single route out, rather than opting pages in,
+  means any new page is protected by default without anyone having to
+  remember to add it. Verified with curl against a running server, not
+  only feature tests (see the middleware testing convention above).
+- **`f/*/submit` is CSRF-exempt** (in `validateCsrfTokens(except: [...])`
+  alongside the two webhook routes). Reasoning: the session cookie is
+  `SameSite=lax`, and browsers never send a lax cookie on a request made
+  from inside a cross-site iframe. An embedded form POST therefore always
+  arrives with no session, so it could never match a CSRF token and
+  would always 419. Exempting it gives up little: the endpoint is public
+  and unauthenticated already (anyone can submit a lead directly), and
+  there's no logged-in session for a forged request to ride on. The
+  exemption covers only funnel submissions; `FunnelEmbedTest` proves this
+  against the real `ValidateCsrfToken` middleware, since CSRF is skipped
+  in ordinary feature tests.
+- **The embed thank-you state travels as `?submitted=1`, not a session
+  flash.** For the same SameSite reason, a `->with('submitted', true)`
+  flash written during an embedded submit is never read back inside the
+  iframe, so the visitor would just see an empty form again. `store()`
+  checks `$request->boolean('embed')` (a hidden field the embed form
+  sends) and redirects to `funnels.public.embed` with `submitted=1`
+  instead. It's display-only state: anyone can load `?submitted=1` and
+  see a thank-you message, which reveals nothing. A non-embedded
+  submission still uses the session flash and redirects to the full
+  public page, unchanged.
+- **KNOWN CAVEAT, not yet fixed:** the CSRF-exempt submit route still
+  writes `funnel_contact_id.{slug}` to the session (the booking pre-fill
+  link — see Phase 4b). With CSRF off, a third-party site can POST to it
+  in a visitor's browser and so seed a contact id of its choosing into
+  that visitor's session. `sessionContactFor()`'s re-verification
+  against the funnel's own `location_id` limits this to contacts in that
+  same funnel's location, but it doesn't stop it. **Planned fix:** give
+  the submit route a stateless middleware stack (no session write at
+  all from the exempt route), plus a throttle and a honeypot field, since
+  CSRF no longer provides any spam/abuse friction there.
+- **Accepted limitations of the embed, for this version:**
+  - The embed **can't pre-fill booking.** The session link `store()`
+    writes isn't readable cross-site, and the thank-you page's "Book"
+    link opens `/f/{slug}/book` in a new tab (`target="_blank"`), where
+    the visitor books with fresh fields (the case-insensitive email
+    fallback in `confirmBooking()` still links it to the right contact).
+  - **Validation errors aren't shown inside the iframe.** They're
+    flashed to the session on redirect, which the iframe never reads
+    back, so an invalid embedded submission just shows the form again.
+    (Browser-side `required`/`type="email"` catch most of it first.)
+  - **The booking pages still can't be framed.** They keep `FrameGuard`
+    deliberately; only the lead form is embeddable, and booking happens
+    in a new top-level tab.
+- Covered by `tests/Feature/FunnelEmbedTest.php`: the embed page renders
+  for a published funnel and 404s for unpublished/nonexistent slugs; the
+  embed route sends no frame-blocking header while the full public
+  page, the dashboard, login, and the booking page all still send
+  `SAMEORIGIN`; an embedded submission captures the lead and returns to
+  the `?submitted=1` thank-you state; a non-embedded submission still
+  redirects to the full page; the embed thank-you links to booking in a
+  new tab when the funnel has a calendar; the CSRF exemption covers only
+  funnel submissions (real middleware); and the edit page shows the embed
+  snippet with the funnel's slug.
+
+### Mark Won/Lost on the Kanban board (post-Phase 9 addition)
+- **`PATCH /api/opportunities/{opportunity}/status`**
+  (`OpportunityStatusController@update`) closes a deal. It lives in
+  `routes/web.php` inside the `auth` group, next to the stage-move route,
+  **not in `api.php`**, for the same reason as that route (see the
+  routing convention above): it's called via same-origin `fetch()` from
+  `board.blade.php` with the session cookie and the `X-CSRF-TOKEN`
+  header, so it needs the `web` group's session/CSRF middleware. The
+  `/api/...` prefix is cosmetic here too.
+- **Accepts `won` or `lost` only** (`Rule::in(['won', 'lost'])`, so
+  `open`, wrong case, or anything else is a 422). Tenant safety is
+  route-model binding through `Opportunity`'s `BelongsToLocation` scope:
+  another location's opportunity 404s. Unlike `OpportunityStageController`,
+  it needs no `PipelineStage` cross-tenant check, because no foreign key
+  to another tenant-scoped table comes in from the request.
+- **Status and stage are separate concepts, and this endpoint never
+  touches `pipeline_stage_id`.** Stage is *where a deal is in the
+  process*; status is *whether it's still in play*. A deal can be won at
+  "Booking Confirmed" or lost at "New Leads", and recording which stage
+  it closed at is useful information that moving it to some "Closed"
+  stage would destroy. Keeping it a separate controller also keeps it
+  away from `moveToStage()`/`OpportunityStageChanged`, so closing a deal
+  can never accidentally fire stage-entry campaign triggers (Phase 6
+  Stage 3).
+- **The Kanban board loads only `status = 'open'` opportunities**
+  (`OpportunityBoardController`), so a closed card drops off the board
+  on the next reload. Until then it stays where it is, dimmed, showing a
+  Won/Lost badge, and no longer draggable (`js-no-drag`, honored via
+  SortableJS's `filter` option, with `preventOnFilter: false` so the
+  buttons' own clicks still fire).
+- **Won and lost can be flipped to each other, but never back to
+  `open`.** The validation allows either closed value regardless of the
+  current one, so a mis-click can be corrected by a direct request, but
+  `open` isn't an accepted value, so there's no way to reopen a deal
+  through this endpoint (and the board only shows buttons on open cards,
+  so in practice the UI offers no flip either). This is deliberate, not
+  an omission: reopening is a different action with its own questions
+  (which stage does it return to? should campaigns re-trigger?) and isn't
+  built yet.
+- This is the first UI path that feeds Phase 8 Stage 1's conversion rate
+  (`wonInRange`). Before it, nothing in the app could set `status` to
+  `won`.
+- Covered by `tests/Feature/OpportunityStatusControllerTest.php`: marking
+  won and marking lost each update status without changing the stage;
+  another location's opportunity 404s and is left untouched; invalid
+  values (`open`, `WON`, `closed`, empty, missing) are rejected; marking
+  one won is counted by the dashboard's `wonInRange`/`conversionRate`;
+  and the board renders the Won/Lost buttons and drops a closed card on
+  reload.
+
+### Booking: past slots excluded on every date (post-Phase 9 fix)
+- **The bug:** `AvailabilitySlotCalculator` used to skip already-started
+  slots only when the requested date was *today* (an `$isToday &&
+  $slot['start']->lt($now)` check). Any date before today wasn't
+  "today", so every slot on it came back as bookable — and because
+  `confirmBooking()` relies on re-running the calculator as its only
+  availability guard, a POST to `/f/{slug}/book/confirm` with a past
+  date and time created a real `Appointment` in the past. The `$isToday`
+  condition was the whole hole: it treated "past" as a special case of
+  "today" rather than as its own thing.
+- **The fix:** `$isToday` is gone. Any slot whose start, compared in
+  UTC, is before `Carbon::now('UTC')` is skipped, on every date. So a
+  past date yields no slots at all, and today still loses only its
+  already-started slots, as before. No separate past-date check was
+  added to `confirmBooking()`: it already re-runs the calculator
+  immediately before booking, so this one rule covers both the booking
+  page and the confirm step, and there's a single place that defines
+  "bookable".
+- **The date picker's `min` is UX only — the calculator is the real
+  guard.** `book()` passes `minDate` (today in the calendar's own
+  timezone) to `funnels/book.blade.php`, which sets it as the date
+  input's `min` so the picker doesn't offer past days. It's trivially
+  bypassed (a hand-built request, or a page left open past midnight), so
+  it is never relied on for correctness.
+- **`AvailabilitySlotCalculator::resolveTimezone()` is now public**
+  (was private) so `book()` can compute `minDate` with the exact same
+  calendar → location → UTC fallback chain the calculator itself uses,
+  rather than duplicating that chain in the controller where the two
+  could drift apart.
+- **Known wart:** a rejected past-date confirm shows the existing "Sorry,
+  that time was just booked" error, which is inaccurate for that case.
+  Left as-is because only a hand-built request or a stale page can reach
+  it, and a distinct message would mean a separate past-date branch in
+  `confirmBooking()`, which this fix deliberately avoids.
+- Covered by: `AvailabilitySlotCalculatorTest::test_requesting_a_past_date_returns_no_slots`
+  (clock frozen, Mon–Fri rules, a weekday 30 days back returns `[]`; the
+  test asserts the date really is a weekday so it can't pass just
+  because no rule matched); `FunnelBookingTest::test_confirming_a_booking_for_a_past_datetime_is_rejected`
+  (rejected with session errors, no `Appointment` created);
+  `FunnelBookingTest::test_booking_page_date_picker_has_min_of_today_in_the_calendars_timezone`
+  (at 23:00 UTC a calendar in `Asia/Kolkata` gets the *next* day as
+  `min`, proving it's the calendar's timezone, not UTC). The first two
+  were written and confirmed failing before the fix. `FunnelBookingTest`
+  also gained a `setUp()` freezing the clock at 2026-09-28 12:00 UTC —
+  see the hard-coded-dates testing convention above for why that was
+  needed at the same time.
+
+### Current state
+- **Test suite: 214 tests (761 assertions), all passing** as of the
+  past-date booking fix. Earlier counts mentioned in sections above
+  (182, 193, ...) were the totals at the time each was written.
+- **Known open items:**
+  - **Every real third-party integration is unverified against real
+    credentials** — `TwilioSmsSender`, `FacebookOAuthClientImpl`,
+    `GoogleOAuthClientImpl`, `FacebookLeadsClientImpl`,
+    `GoogleBusinessProfileClientImpl`. All are built to documented API
+    shapes and tested against fakes only (see the Build order note).
+  - **Twilio is still on a trial account**, which can only send
+    pre-approved template messages, so a real custom-body outbound SMS
+    has never succeeded (Phase 5a). Needs an account upgrade.
+  - **The email campaign channel only logs** (`Log::info`); no email
+    sending infrastructure exists yet (Phase 6 Stage 2).
+  - **Public funnel submit hardening is pending**: stateless stack,
+    throttle, and honeypot on `f/*/submit` (see the embed widget caveat
+    above).
+  - **Phase 8 Stages 2-4** (lead source breakdown, campaign performance,
+    appointment funnel) are still open.
