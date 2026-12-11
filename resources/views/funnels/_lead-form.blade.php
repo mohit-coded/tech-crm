@@ -9,6 +9,15 @@
         <input type="hidden" name="embed" value="1">
     @endif
 
+    {{-- Honeypot. Humans never see or tab into it; bots that fill every
+         field do, and store() then silently discards the submission.
+         Positioned off-screen rather than display:none, which some bots
+         skip. Plain <input>, not x-text-input, to keep it unstyled. --}}
+    <div style="position: absolute; left: -10000px; top: auto; width: 1px; height: 1px; overflow: hidden;" aria-hidden="true">
+        <label for="website">Leave this field empty</label>
+        <input type="text" id="website" name="website" value="" tabindex="-1" autocomplete="off">
+    </div>
+
     <div>
         <x-input-label for="name" :value="__('Name')" />
         <x-text-input id="name" class="block mt-1 w-full" type="text" name="name"

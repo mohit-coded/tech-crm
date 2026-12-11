@@ -45,6 +45,15 @@ class FunnelPublicController extends Controller
     {
         $funnel = $this->publishedFunnel($slug);
 
+        // Honeypot: 'website' is hidden from humans (_lead-form.blade.php),
+        // so only a form-filling bot sends it non-empty. Give it the exact
+        // same thank-you response a real lead gets, before validation, so
+        // nothing about the response tells it it was caught — but capture
+        // nothing and write nothing to the session.
+        if ($request->filled('website')) {
+            return $this->thankYouRedirect($request, $funnel);
+        }
+
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'email', 'max:255'],
@@ -68,8 +77,26 @@ class FunnelPublicController extends Controller
         // duplicate Contact (see sessionContactFor()) actually came from.
         // Scoped by funnel slug in case a visitor has two different funnel
         // submissions active in the same session.
-        session(["funnel_contact_id.{$funnel->slug}" => $contact->id]);
+        //
+        // Skipped for embedded submissions: from a cross-site iframe the
+        // session cookie never comes back (SameSite=lax), so the write is
+        // useless there (embedded visitors book in a new tab with fresh
+        // fields), and it's a write a third-party page shouldn't get to
+        // trigger. NOTE: 'embed' is client-supplied, so this does not stop
+        // a hostile page POSTing without it — see the CLAUDE.md embed caveat.
+        if (! $request->boolean('embed')) {
+            session(["funnel_contact_id.{$funnel->slug}" => $contact->id]);
+        }
 
+        return $this->thankYouRedirect($request, $funnel);
+    }
+
+    /**
+     * Where store() sends the visitor afterwards. Shared with the honeypot
+     * path so a caught bot gets a byte-for-byte identical response.
+     */
+    private function thankYouRedirect(Request $request, Funnel $funnel): RedirectResponse
+    {
         // Submitted from the embed widget, inside an iframe on a client's
         // site. There the session cookie is never sent back (SameSite=lax,
         // cross-site iframe), so the 'submitted' flash below would be lost

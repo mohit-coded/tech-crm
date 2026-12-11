@@ -198,4 +198,94 @@ class FunnelEmbedTest extends TestCase
             ->assertSee('<script src="'.asset('embed.js').'" data-slug="my-offer"></script>')
             ->assertSee('Copy');
     }
+
+    // --- Submit hardening: throttle, honeypot, no session write for embeds ---
+
+    private function validSubmission(array $overrides = []): array
+    {
+        return array_merge([
+            'name' => 'Jane',
+            'email' => 'jane@example.com',
+            'phone' => '555-0100',
+        ], $overrides);
+    }
+
+    public function test_submit_is_throttled_to_ten_requests_per_minute_per_ip(): void
+    {
+        $this->makePublishedFunnel();
+
+        for ($i = 1; $i <= 10; $i++) {
+            $this->post('/f/embed-funnel/submit', $this->validSubmission(['email' => "lead{$i}@example.com"]))
+                ->assertRedirect();
+        }
+
+        $this->post('/f/embed-funnel/submit', $this->validSubmission(['email' => 'lead11@example.com']))
+            ->assertStatus(429);
+
+        // A different IP has its own allowance.
+        $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.9'])
+            ->post('/f/embed-funnel/submit', $this->validSubmission(['email' => 'other-ip@example.com']))
+            ->assertRedirect();
+    }
+
+    public function test_lead_forms_include_a_hidden_honeypot_field(): void
+    {
+        $this->makePublishedFunnel();
+
+        foreach (['/f/embed-funnel', '/f/embed-funnel/embed'] as $url) {
+            $this->get($url)
+                ->assertOk()
+                ->assertSee('name="website"', false)
+                ->assertSee('tabindex="-1"', false)
+                ->assertSee('autocomplete="off"', false);
+        }
+    }
+
+    public function test_a_filled_honeypot_gets_the_normal_thank_you_redirect_but_creates_nothing(): void
+    {
+        $funnel = $this->makePublishedFunnel();
+
+        $this->post('/f/embed-funnel/submit', $this->validSubmission(['website' => 'http://spam.example']))
+            ->assertRedirect(route('funnels.public.show', 'embed-funnel'))
+            ->assertSessionHas('submitted', true)
+            ->assertSessionMissing('funnel_contact_id.embed-funnel');
+
+        $this->post('/f/embed-funnel/submit', $this->validSubmission(['website' => 'http://spam.example', 'embed' => '1']))
+            ->assertRedirect(route('funnels.public.embed', ['slug' => 'embed-funnel', 'submitted' => 1]));
+
+        $this->assertSame(0, Contact::withoutGlobalScopes()->where('location_id', $funnel->location_id)->count());
+        $this->assertSame(0, Opportunity::withoutGlobalScopes()->where('location_id', $funnel->location_id)->count());
+    }
+
+    public function test_an_empty_honeypot_still_captures_the_lead(): void
+    {
+        $funnel = $this->makePublishedFunnel();
+
+        $this->post('/f/embed-funnel/submit', $this->validSubmission(['website' => '']))
+            ->assertRedirect(route('funnels.public.show', 'embed-funnel'));
+
+        $this->assertSame(1, Contact::withoutGlobalScopes()->where('location_id', $funnel->location_id)->count());
+        $this->assertSame(1, Opportunity::withoutGlobalScopes()->where('location_id', $funnel->location_id)->count());
+    }
+
+    public function test_an_embedded_submission_does_not_write_the_contact_id_to_the_session(): void
+    {
+        $funnel = $this->makePublishedFunnel();
+
+        $this->post('/f/embed-funnel/submit', $this->validSubmission(['embed' => '1']))
+            ->assertSessionMissing('funnel_contact_id.embed-funnel');
+
+        // The lead itself is still captured.
+        $this->assertSame(1, Contact::withoutGlobalScopes()->where('location_id', $funnel->location_id)->count());
+    }
+
+    public function test_a_full_page_submission_still_writes_the_contact_id_for_booking_prefill(): void
+    {
+        $funnel = $this->makePublishedFunnel();
+
+        $this->post('/f/embed-funnel/submit', $this->validSubmission());
+
+        $contact = Contact::withoutGlobalScopes()->where('location_id', $funnel->location_id)->sole();
+        $this->assertSame($contact->id, session('funnel_contact_id.embed-funnel'));
+    }
 }

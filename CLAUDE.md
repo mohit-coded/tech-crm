@@ -1595,16 +1595,37 @@ below.
   see a thank-you message, which reveals nothing. A non-embedded
   submission still uses the session flash and redirects to the full
   public page, unchanged.
-- **KNOWN CAVEAT, not yet fixed:** the CSRF-exempt submit route still
-  writes `funnel_contact_id.{slug}` to the session (the booking pre-fill
-  link — see Phase 4b). With CSRF off, a third-party site can POST to it
-  in a visitor's browser and so seed a contact id of its choosing into
-  that visitor's session. `sessionContactFor()`'s re-verification
-  against the funnel's own `location_id` limits this to contacts in that
-  same funnel's location, but it doesn't stop it. **Planned fix:** give
-  the submit route a stateless middleware stack (no session write at
-  all from the exempt route), plus a throttle and a honeypot field, since
-  CSRF no longer provides any spam/abuse friction there.
+- **Submit hardening (CSRF is off on `f/*/submit`, so these are the
+  only abuse friction left):**
+  - **Throttle:** `throttle:10,1` on the route, 10 submissions per
+    minute, keyed by IP for guests. Behind a load balancer/CDN this
+    needs `TrustProxies` configured, or every visitor shares the proxy's
+    IP and one bucket.
+  - **Honeypot:** `_lead-form.blade.php` has a `website` field moved
+    off-screen with inline CSS (not `display:none`, which some bots
+    skip), `aria-hidden`, `tabindex="-1"`, `autocomplete="off"`. If it's
+    filled, `store()` returns the exact same thank-you redirect a real
+    lead gets (via `thankYouRedirect()`, before validation) but creates
+    no Contact/Opportunity and writes nothing to the session. Bots aren't
+    told they were caught. Only stops naive form-filling bots.
+  - **No session write for embeds:** `store()` skips writing
+    `funnel_contact_id.{slug}` when `embed=1`. The full-page flow still
+    writes it, because booking pre-fill (Phase 4b) relies on it.
+- **KNOWN CAVEAT, only partly fixed:** a third-party site can still
+  seed a contact id into a visitor's session. `embed` is a
+  client-supplied field, so a hostile page just POSTs **without** it and
+  the full-page branch writes the session as before. The embed skip is
+  hygiene, not a security boundary. (In practice SameSite=lax means a
+  cross-site POST arrives without the visitor's existing session cookie,
+  so the write lands in a fresh session; that can still replace the
+  visitor's session cookie, logging them out if they were signed in.)
+  `sessionContactFor()`'s re-verification against the funnel's own
+  `location_id` still limits any seeded id to contacts in that funnel's
+  location. **Remaining fix:** split the endpoint. Put the embed form on
+  its own CSRF-exempt, session-free route (no `StartSession`, and the
+  throttle and honeypot kept), and remove `f/*/submit` from the CSRF
+  exemption so the full-page form, the only one that needs the session
+  write, is CSRF-protected again.
 - **Accepted limitations of the embed, for this version:**
   - The embed **can't pre-fill booking.** The session link `store()`
     writes isn't readable cross-site, and the thank-you page's "Book"
@@ -1626,8 +1647,13 @@ below.
   the `?submitted=1` thank-you state; a non-embedded submission still
   redirects to the full page; the embed thank-you links to booking in a
   new tab when the funnel has a calendar; the CSRF exemption covers only
-  funnel submissions (real middleware); and the edit page shows the embed
-  snippet with the funnel's slug.
+  funnel submissions (real middleware); the edit page shows the embed
+  snippet with the funnel's slug; the 11th submission in a minute from
+  one IP gets 429 (another IP doesn't); both lead forms render the
+  honeypot; a filled honeypot gets the normal thank-you redirect (both
+  flows) but creates nothing, while an empty one captures the lead; and
+  an embed submission leaves no `funnel_contact_id` in the session while
+  a full-page one still writes it.
 
 ### Mark Won/Lost on the Kanban board (post-Phase 9 addition)
 - **`PATCH /api/opportunities/{opportunity}/status`**
@@ -1741,8 +1767,9 @@ below.
     has never succeeded (Phase 5a). Needs an account upgrade.
   - **The email campaign channel only logs** (`Log::info`); no email
     sending infrastructure exists yet (Phase 6 Stage 2).
-  - **Public funnel submit hardening is pending**: stateless stack,
-    throttle, and honeypot on `f/*/submit` (see the embed widget caveat
-    above).
+  - **Public funnel submit hardening is partly done**: throttle,
+    honeypot, and no session write for embeds are in. Still open: a
+    separate session-free embed submit route, and putting CSRF back on
+    the full-page submit (see the embed widget caveat above).
   - **Phase 8 Stages 2-4** (lead source breakdown, campaign performance,
     appointment funnel) are still open.

@@ -99,7 +99,13 @@ Route::middleware('auth')->group(function () {
 // the funnel's location_id rather than relying on BelongsToLocation's
 // scope, which is inert with no authenticated user.
 Route::get('/f/{slug}', [FunnelPublicController::class, 'show'])->name('funnels.public.show');
-Route::post('/f/{slug}/submit', [FunnelPublicController::class, 'store'])->name('funnels.public.submit');
+// CSRF-exempt (see bootstrap/app.php), so this throttle and the honeypot
+// in store() are the only abuse friction left on it. Guests are keyed by
+// IP — behind a load balancer/CDN that needs TrustProxies configured, or
+// every visitor shares one bucket.
+Route::post('/f/{slug}/submit', [FunnelPublicController::class, 'store'])
+    ->name('funnels.public.submit')
+    ->middleware('throttle:10,1');
 
 // The ONLY route allowed to be framed by a third-party site (it's the
 // iframe public/embed.js creates on a client's own website), so it alone
