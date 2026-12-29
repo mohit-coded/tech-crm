@@ -95,8 +95,10 @@
                             @endfor
                         </div>
 
-                        <x-input-error :messages="$errors->get('rules.*')" class="mt-2" />
-                        <x-input-error :messages="$errors->get('new_rules.*')" class="mt-2" />
+                        {{-- get('rules.*') is keyed by field (['rules.5.start_time' => [...]]);
+                             flatten it, or x-input-error echoes an array and the page errors. --}}
+                        <x-input-error :messages="Arr::flatten($errors->get('rules.*'))" class="mt-2" />
+                        <x-input-error :messages="Arr::flatten($errors->get('new_rules.*'))" class="mt-2" />
 
                         <div class="flex items-center justify-end mt-6">
                             <a href="{{ route('calendars.index') }}" class="text-sm text-gray-600 dark:text-gray-400 underline hover:text-gray-900 dark:hover:text-gray-100 me-4">

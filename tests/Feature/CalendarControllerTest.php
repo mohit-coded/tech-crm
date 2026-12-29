@@ -111,6 +111,43 @@ class CalendarControllerTest extends TestCase
         $this->assertSame('17:00', Carbon::parse($rule->end_time)->format('H:i'));
     }
 
+    /**
+     * $errors->get('new_rules.*') is keyed by field
+     * (['new_rules.0.start_time' => [...]]), so x-input-error used to echo
+     * an array and the edit page errored instead of showing the message.
+     * Drives the real redirect back to the edit page and renders it.
+     */
+    public function test_an_invalid_availability_rule_shows_its_message_instead_of_crashing(): void
+    {
+        [$user] = $this->makeUserWithLocation();
+        $this->actingAs($user);
+
+        $calendar = Calendar::factory()->create();
+        $rule = AvailabilityRule::factory()->create(['calendar_id' => $calendar->id]);
+
+        $this->from(route('calendars.edit', $calendar))
+            ->followingRedirects()
+            ->put("/calendars/{$calendar->id}", [
+                'name' => $calendar->name,
+                'duration_minutes' => $calendar->duration_minutes,
+                'timezone' => '',
+                'rules' => [
+                    $rule->id => ['day_of_week' => '9', 'start_time' => '09:00', 'end_time' => '17:00'],
+                ],
+                'new_rules' => [
+                    ['day_of_week' => '1', 'start_time' => 'not-a-time', 'end_time' => '17:00'],
+                ],
+            ])
+            ->assertOk()
+            ->assertSee('rules.'.$rule->id.'.day_of_week field must be between 0 and 6', false)
+            ->assertSee('new_rules.0.start_time field must match the format H:i', false);
+
+        // Rejected rules change nothing: the existing rule keeps its day
+        // and no new rule is added.
+        $this->assertSame($rule->day_of_week, $rule->fresh()->day_of_week);
+        $this->assertSame(1, AvailabilityRule::where('calendar_id', $calendar->id)->count());
+    }
+
     public function test_update_can_remove_an_availability_rule(): void
     {
         [$user] = $this->makeUserWithLocation();

@@ -853,8 +853,9 @@ below.
   saves the campaign fields, so a rejected step saves nothing. Step errors
   are passed through `Arr::flatten()` before `x-input-error`, because
   `$errors->get('steps.*')` is keyed by field and the component would
-  otherwise echo an array. (`calendars/edit.blade.php` still has the
-  unflattened form for `rules.*`/`new_rules.*`.) Covered by
+  otherwise echo an array. (`calendars/edit.blade.php` got the same fix for
+  `rules.*`/`new_rules.*` in M1 Stage 0. Any future `x.*` error display
+  needs it too.) Covered by
   `CampaignControllerTest`. Re-allow email when email sending exists.
 - **Same tenant-check discipline as `AvailabilityRule`:** existing
   step rows are resolved via `$campaign->steps()->find($stepId)`,
