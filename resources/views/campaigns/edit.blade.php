@@ -35,7 +35,13 @@
                                 @foreach ($campaign->steps as $step)
                                     <div class="flex flex-wrap items-start gap-3">
                                         <select name="steps[{{ $step->id }}][channel]" class="border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-indigo-500 dark:focus:border-indigo-600 focus:ring-indigo-500 dark:focus:ring-indigo-600 rounded-md shadow-sm">
-                                            @foreach (['sms' => __('SMS'), 'email' => __('Email')] as $value => $label)
+                                            {{-- Email isn't offered: it isn't implemented and the
+                                                 controller rejects it. A legacy email step keeps its
+                                                 option so it isn't silently shown (and saved) as SMS. --}}
+                                            @php($channelOptions = $step->channel === 'email'
+                                                ? ['sms' => __('SMS'), 'email' => __('Email (not supported)')]
+                                                : ['sms' => __('SMS')])
+                                            @foreach ($channelOptions as $value => $label)
                                                 <option value="{{ $value }}" @selected(old("steps.{$step->id}.channel", $step->channel) === $value)>
                                                     {{ $label }}
                                                 </option>
@@ -74,7 +80,7 @@
                             @for ($i = 0; $i < $newStepRowCount; $i++)
                                 <div class="flex flex-wrap items-start gap-3">
                                     <select name="new_steps[{{ $i }}][channel]" class="border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-indigo-500 dark:focus:border-indigo-600 focus:ring-indigo-500 dark:focus:ring-indigo-600 rounded-md shadow-sm">
-                                        @foreach (['sms' => __('SMS'), 'email' => __('Email')] as $value => $label)
+                                        @foreach (['sms' => __('SMS')] as $value => $label)
                                             <option value="{{ $value }}" @selected(old("new_steps.{$i}.channel") === $value)>
                                                 {{ $label }}
                                             </option>
@@ -93,8 +99,10 @@
                             @endfor
                         </div>
 
-                        <x-input-error :messages="$errors->get('steps.*')" class="mt-2" />
-                        <x-input-error :messages="$errors->get('new_steps.*')" class="mt-2" />
+                        {{-- get('steps.*') is keyed by field (['steps.5.channel' => [...]]);
+                             flatten it, or x-input-error echoes an array and the page errors. --}}
+                        <x-input-error :messages="Arr::flatten($errors->get('steps.*'))" class="mt-2" />
+                        <x-input-error :messages="Arr::flatten($errors->get('new_steps.*'))" class="mt-2" />
 
                         <div class="flex items-center justify-end mt-6">
                             <a href="{{ route('campaigns.index') }}" class="text-sm text-gray-600 dark:text-gray-400 underline hover:text-gray-900 dark:hover:text-gray-100 me-4">

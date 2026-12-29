@@ -151,7 +151,7 @@ class CampaignControllerTest extends TestCase
             'trigger_event' => $campaign->trigger_event,
             'steps' => [
                 $step->id => [
-                    'channel' => 'email',
+                    'channel' => 'sms',
                     'body' => 'Updated body',
                     'delay_minutes' => '60',
                 ],
@@ -161,9 +161,117 @@ class CampaignControllerTest extends TestCase
         $response->assertRedirect(route('campaigns.edit', $campaign));
 
         $step->refresh();
-        $this->assertSame('email', $step->channel);
+        $this->assertSame('sms', $step->channel);
         $this->assertSame('Updated body', $step->body);
         $this->assertSame(60, $step->delay_minutes);
+    }
+
+    /**
+     * Email sending isn't implemented (SendCampaignStep only logs an email
+     * step), so an email step would never send. It's rejected on save, and
+     * the rejection saves nothing — not even the campaign's own fields.
+     */
+    public function test_adding_an_email_step_is_rejected_and_nothing_is_saved(): void
+    {
+        [$user] = $this->makeUserWithLocation();
+        $this->actingAs($user);
+
+        $campaign = Campaign::factory()->create(['name' => 'Original name']);
+
+        $response = $this->from(route('campaigns.edit', $campaign))->put("/campaigns/{$campaign->id}", [
+            'name' => 'Renamed',
+            'trigger_event' => $campaign->trigger_event,
+            'new_steps' => [
+                ['channel' => 'email', 'body' => 'Hello by email', 'delay_minutes' => '0'],
+            ],
+        ]);
+
+        $response->assertRedirect(route('campaigns.edit', $campaign));
+        $response->assertSessionHasErrors('new_steps.0.channel');
+        $this->assertSame(0, CampaignStep::where('campaign_id', $campaign->id)->count());
+        $this->assertSame('Original name', $campaign->fresh()->name);
+    }
+
+    public function test_changing_an_existing_step_to_email_is_rejected(): void
+    {
+        [$user] = $this->makeUserWithLocation();
+        $this->actingAs($user);
+
+        $campaign = Campaign::factory()->create();
+        $step = CampaignStep::factory()->create([
+            'campaign_id' => $campaign->id,
+            'channel' => 'sms',
+            'body' => 'Original body',
+        ]);
+
+        $response = $this->from(route('campaigns.edit', $campaign))->put("/campaigns/{$campaign->id}", [
+            'name' => $campaign->name,
+            'trigger_event' => $campaign->trigger_event,
+            'steps' => [
+                $step->id => ['channel' => 'email', 'body' => 'Changed body', 'delay_minutes' => '0'],
+            ],
+        ]);
+
+        $response->assertSessionHasErrors("steps.{$step->id}.channel");
+        $step->refresh();
+        $this->assertSame('sms', $step->channel);
+        $this->assertSame('Original body', $step->body);
+    }
+
+    /**
+     * An email step saved before email was rejected must stay removable,
+     * so the channel check is skipped for a row marked for removal.
+     */
+    public function test_a_legacy_email_step_can_still_be_removed(): void
+    {
+        [$user] = $this->makeUserWithLocation();
+        $this->actingAs($user);
+
+        $campaign = Campaign::factory()->create();
+        $step = CampaignStep::factory()->create(['campaign_id' => $campaign->id, 'channel' => 'email']);
+
+        $response = $this->put("/campaigns/{$campaign->id}", [
+            'name' => $campaign->name,
+            'trigger_event' => $campaign->trigger_event,
+            'steps' => [
+                $step->id => ['channel' => 'email', 'body' => $step->body, 'delay_minutes' => '0', 'remove' => '1'],
+            ],
+        ]);
+
+        $response->assertSessionHasNoErrors();
+        $this->assertNull(CampaignStep::find($step->id));
+    }
+
+    public function test_edit_page_offers_email_only_for_a_legacy_email_step_and_shows_the_rejection(): void
+    {
+        [$user] = $this->makeUserWithLocation();
+        $this->actingAs($user);
+
+        $smsCampaign = Campaign::factory()->create();
+        CampaignStep::factory()->create(['campaign_id' => $smsCampaign->id, 'channel' => 'sms']);
+
+        $this->get(route('campaigns.edit', $smsCampaign))
+            ->assertOk()
+            ->assertDontSee('value="email"', false);
+
+        $legacyCampaign = Campaign::factory()->create();
+        CampaignStep::factory()->create(['campaign_id' => $legacyCampaign->id, 'channel' => 'email']);
+
+        $this->get(route('campaigns.edit', $legacyCampaign))
+            ->assertOk()
+            ->assertSee('Email (not supported)');
+
+        // The rejection renders on the edit page (step errors are nested
+        // arrays, which x-input-error can't echo without flattening).
+        $this->from(route('campaigns.edit', $smsCampaign))
+            ->followingRedirects()
+            ->put("/campaigns/{$smsCampaign->id}", [
+                'name' => $smsCampaign->name,
+                'trigger_event' => $smsCampaign->trigger_event,
+                'new_steps' => [['channel' => 'email', 'body' => 'Hi', 'delay_minutes' => '0']],
+            ])
+            ->assertOk()
+            ->assertSee('Email steps are not supported yet. Use SMS.');
     }
 
     public function test_cannot_view_edit_form_for_a_campaign_from_another_location(): void
@@ -242,8 +350,11 @@ class CampaignControllerTest extends TestCase
             'name' => $campaignA->name,
             'trigger_event' => $campaignA->trigger_event,
             'steps' => [
+                // 'sms', not 'email': email is now rejected by validation
+                // before syncSteps() runs, which would skip the very
+                // step-scoping check this test exists to prove.
                 $stepB->id => [
-                    'channel' => 'email',
+                    'channel' => 'sms',
                     'body' => 'Hacked body',
                     'delay_minutes' => '999',
                     'remove' => '',

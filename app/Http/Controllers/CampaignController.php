@@ -7,6 +7,7 @@ use App\Models\PipelineStage;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
+use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
 class CampaignController extends Controller
@@ -50,20 +51,31 @@ class CampaignController extends Controller
 
     public function update(Request $request, Campaign $campaign): RedirectResponse
     {
-        $campaign->update($this->validatedCampaign($request));
+        // Validate everything before saving anything, so a rejected step
+        // doesn't leave the campaign's own fields half-saved.
+        $campaignData = $this->validatedCampaign($request);
 
+        // Only 'sms' is accepted: email sending isn't implemented
+        // (SendCampaignStep only logs an email step), so an email step
+        // would silently never send. A legacy email step can still be
+        // removed — exclude_if skips the channel check on removed rows.
         $steps = $request->validate([
             'steps' => ['array'],
-            'steps.*.channel' => ['nullable', 'in:sms,email'],
+            'steps.*.channel' => ['exclude_if:steps.*.remove,1', 'nullable', Rule::in(['sms'])],
             'steps.*.body' => ['nullable', 'string', 'max:1600'],
             'steps.*.delay_minutes' => ['nullable', 'integer', 'min:0'],
             'steps.*.remove' => ['nullable', 'boolean'],
 
             'new_steps' => ['array'],
-            'new_steps.*.channel' => ['nullable', 'in:sms,email'],
+            'new_steps.*.channel' => ['nullable', Rule::in(['sms'])],
             'new_steps.*.body' => ['nullable', 'string', 'max:1600'],
             'new_steps.*.delay_minutes' => ['nullable', 'integer', 'min:0'],
+        ], [
+            'steps.*.channel.in' => __('Email steps are not supported yet. Change the step to SMS or remove it.'),
+            'new_steps.*.channel.in' => __('Email steps are not supported yet. Use SMS.'),
         ]);
+
+        $campaign->update($campaignData);
 
         $this->syncSteps($campaign, $steps['steps'] ?? [], $steps['new_steps'] ?? []);
 
