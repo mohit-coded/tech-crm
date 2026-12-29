@@ -7,10 +7,17 @@ Automated Nurture (SMS/Email) → Booking Calendar → Appointment →
 Confirmation → Review Request.
 
 ## Stack
-- Laravel (latest), MySQL, Redis (queues), Eloquent ORM
+- Laravel (latest), MySQL in production (SQLite locally and in tests), Eloquent ORM
 - Multi-tenancy: single DB, `location_id` column + global scope on every tenant table
-- Twilio for SMS, [Mailgun/SES] for email
-- Queues for delayed campaign steps, Events/Listeners for the Trigger engine
+- Twilio for SMS. **Email is not implemented:** no mail provider
+  (Mailgun/SES) is installed or configured, there are no Mailables, and
+  `MAIL_MAILER=log`. An email campaign step only logs, and the campaign
+  editor rejects email steps (see Phase 6 Stage 1).
+- Queues for delayed campaign steps, Events/Listeners for the Trigger engine.
+  **Queue driver is `database` for now** (`QUEUE_CONNECTION=database` in
+  `.env.example`), not Redis. Redis is a possible later move, not the
+  current setup. `SendSmsMessage` and `SendCampaignStep` need a queue worker
+  running in any real environment.
 
 ## Repo
 GitHub: mohit-coded/tech-crm (private), main branch
@@ -152,7 +159,7 @@ below.
   specifically to confirm nothing *functional* broke, and passed
   unmodified otherwise.
 
-## Build order (Phase 1 complete: 1a multi-tenancy foundation + 1b auth wiring/multi-location membership. Phase 2 complete: Opportunities/Pipeline, including the Kanban stage-move API. Phase 3 complete: Funnels/landing pages + lead capture, admin CRUD + public routes. Phase 4 complete: Calendars + Availability Rules (admin) plus the public booking flow (Phase 4b) — see below. Phase 5 complete: Conversations — data model, outbound SMS sending, inbound webhook, and inbox UI (5a/5b/5c) — see below; the one open item is real Twilio verification of outbound sending, still pending a trial-account upgrade. Phase 6 complete: Campaigns end to end — data model + admin CRUD (Stage 1), the execution engine that walks a `CampaignEnrollment` through its steps (Stage 2), and the trigger engine that auto-enrolls a contact when their `Opportunity` enters a matching pipeline stage (Stage 3) — see below. Phase 7 complete: appointment completion and its reputation-adjacent auto-enrollment trigger (Stage 1), plus the per-location Google review link setting and `{{placeholder}}` resolution that let a campaign's own message bodies carry real review-link/contact-name values (Stage 2) — see below. As scoped, this phase builds the machinery a review-request campaign runs on, not a specific seeded "leave us a review" campaign/template itself — that's ordinary campaign content an admin creates through the existing Phase 6 UI using this phase's `appointment_completed` trigger and `{{review_link}}`/`{{contact.first_name}}` placeholders, not further app code. Phase 8 in progress: basic Dashboard built with real data, then Stage 1 (Conversion Rate + date range filtering, `?range=` selector) complete — see below; Stages 2-4 (lead source breakdown, campaign performance, appointment funnel) still open. Phase 9 complete, closing out the roadmap's "FB Lead Ads + Google Business integrations" as originally scoped: OAuth connection infrastructure for Facebook/Google (`ConnectedAccount`, `FacebookOAuthClient`/`GoogleOAuthClient`, Stage 1), the Facebook Lead Ads webhook — verification handshake, signature-verified lead delivery, and Contact/Opportunity creation via the newly-shared `CapturesLeads` service (Stage 2) — and Google Business Profile connection with best-effort review-link auto-fill (Stage 3) — see below. **Overall unverified status, spanning Phases 5 and 9:** every real third-party integration built so far — `TwilioSmsSender` (Phase 5a), `FacebookOAuthClientImpl`/`GoogleOAuthClientImpl` (Phase 9 Stage 1), `FacebookLeadsClientImpl` (Stage 2), and `GoogleBusinessProfileClientImpl` (Stage 3) — is built to its respective provider's documented API shape and tested thoroughly against a fake, but **none of the five has ever actually been exercised against real developer credentials**. That verification pass, across all five, is the natural next step before any of this goes live for a real business — not a per-integration afterthought, a single remaining milestone this whole set of features is blocked on.)
+## Build order (Phase 1 complete: 1a multi-tenancy foundation + 1b auth wiring/multi-location membership. Phase 2 complete: Opportunities/Pipeline, including the Kanban stage-move API. Phase 3 complete: Funnels/landing pages + lead capture, admin CRUD + public routes. Phase 4 complete: Calendars + Availability Rules (admin) plus the public booking flow (Phase 4b) — see below. Phase 5 complete: Conversations — data model, outbound SMS sending, inbound webhook, and inbox UI (5a/5b/5c) — see below; the one open item is real Twilio verification of outbound sending, still pending a trial-account upgrade. Phase 6 complete for SMS only (the email channel is a stub that only logs, and the editor rejects it): Campaigns end to end — data model + admin CRUD (Stage 1), the execution engine that walks a `CampaignEnrollment` through its steps (Stage 2), and the trigger engine that auto-enrolls a contact when their `Opportunity` enters a matching pipeline stage (Stage 3) — see below. Phase 7 complete: appointment completion and its reputation-adjacent auto-enrollment trigger (Stage 1), plus the per-location Google review link setting and `{{placeholder}}` resolution that let a campaign's own message bodies carry real review-link/contact-name values (Stage 2) — see below. As scoped, this phase builds the machinery a review-request campaign runs on, not a specific seeded "leave us a review" campaign/template itself — that's ordinary campaign content an admin creates through the existing Phase 6 UI using this phase's `appointment_completed` trigger and `{{review_link}}`/`{{contact.first_name}}` placeholders, not further app code. Phase 8 in progress: basic Dashboard built with real data, then Stage 1 (Conversion Rate + date range filtering, `?range=` selector) complete — see below; Stages 2-4 (lead source breakdown, campaign performance, appointment funnel) still open. Phase 9 complete, closing out the roadmap's "FB Lead Ads + Google Business integrations" as originally scoped: OAuth connection infrastructure for Facebook/Google (`ConnectedAccount`, `FacebookOAuthClient`/`GoogleOAuthClient`, Stage 1), the Facebook Lead Ads webhook — verification handshake, signature-verified lead delivery, and Contact/Opportunity creation via the newly-shared `CapturesLeads` service (Stage 2) — and Google Business Profile connection with best-effort review-link auto-fill (Stage 3) — see below. **Overall unverified status, spanning Phases 5 and 9:** every real third-party integration built so far — `TwilioSmsSender` (Phase 5a), `FacebookOAuthClientImpl`/`GoogleOAuthClientImpl` (Phase 9 Stage 1), `FacebookLeadsClientImpl` (Stage 2), and `GoogleBusinessProfileClientImpl` (Stage 3) — is built to its respective provider's documented API shape and tested thoroughly against a fake, but **none of the five has ever actually been exercised against real developer credentials**. That verification pass, across all five, is the natural next step before any of this goes live for a real business — not a per-integration afterthought, a single remaining milestone this whole set of features is blocked on.)
 1. Auth + multi-tenant locations + Contacts/CRM base
 2. Opportunities/Pipeline (Kanban)
 3. Funnels/landing pages + lead capture
@@ -181,6 +188,12 @@ below.
   step fails the whole thing rolls back — no orphaned `User`,
   `Location`, or partial `Pipeline`. See
   `tests/Feature/Auth/RegistrationTest.php`.
+- **Roles are stored but not enforced.** `location_user.role` is written
+  (`owner` at registration, the only place a membership is ever created)
+  and shown in the location switcher, but nothing checks it: no Policies,
+  Gates, or role conditions anywhere. Any member of a location can do
+  everything in it. There is also no flow to invite another user to a
+  location.
 - `users.current_location_id` still represents the user's single
   *currently active* location — that's unchanged and is still what
   `BelongsToLocation`'s global scope keys off of.
@@ -620,10 +633,13 @@ below.
   `twilio_sid`, `status` enum `queued`/`sent`/`delivered`/`failed`/
   `received` default `queued`) is a normal tenant table.
   `Message belongsTo Contact`; `Contact::messages(): HasMany`. Also
-  added a nullable `locations.twilio_phone_number` — not consumed by
-  anything yet (the sender always uses `config('services.twilio.
-  phone_number')` as the `from` number), just the column for when
-  per-location numbers are wired in.
+  added a nullable `locations.twilio_phone_number`. **Outbound sending
+  doesn't use it:** the sender always sends from the single global
+  `config('services.twilio.phone_number')`. **Inbound does:** the Phase 5b
+  webhook (and so STOP/START handling) finds the location by matching the
+  `To` number against this column. **Nothing in the app can set it:** no UI
+  or code writes it, only `Location::$fillable` lists it, so today it has to
+  be set by hand (e.g. tinker) for inbound SMS to reach a location.
 - **`SmsSender` is the template for wrapping any third-party API** —
   see the new Conventions entry above for the general shape. Concretely
   here: `App\Services\SmsSender` (interface) / `TwilioSmsSender`
@@ -827,6 +843,19 @@ below.
   them are silently skipped if left without a body.
   `CampaignController::syncSteps()` is a near-literal mirror of
   `CalendarController::syncAvailabilityRules()`.
+- **Email steps are rejected (added in M0 clean-up).** `campaign_steps.channel`
+  is still an `sms`/`email` enum, but email sending isn't implemented, so
+  `update()` accepts only `sms` (`Rule::in(['sms'])`) for new and existing
+  steps, and the editor no longer offers Email. A legacy email step shows as
+  "Email (not supported)" rather than being silently shown, and re-saved, as
+  SMS, and it can still be removed (`exclude_if:steps.*.remove,1` skips the
+  channel check on removed rows). `update()` validates the steps before it
+  saves the campaign fields, so a rejected step saves nothing. Step errors
+  are passed through `Arr::flatten()` before `x-input-error`, because
+  `$errors->get('steps.*')` is keyed by field and the component would
+  otherwise echo an array. (`calendars/edit.blade.php` still has the
+  unflattened form for `rules.*`/`new_rules.*`.) Covered by
+  `CampaignControllerTest`. Re-allow email when email sending exists.
 - **Same tenant-check discipline as `AvailabilityRule`:** existing
   step rows are resolved via `$campaign->steps()->find($stepId)`,
   never a bare `CampaignStep::find($id)` — since `$campaign` is
@@ -916,7 +945,7 @@ below.
   sets `location_id` explicitly when called with no authenticated
   user at all (proving it doesn't blow up or silently omit it).
 
-### Campaigns (Phase 6, Stage 3 — trigger engine, complete; closes Phase 6)
+### Campaigns (Phase 6, Stage 3 — trigger engine, complete; closes Phase 6 for SMS only)
 - Auto-enrollment: a `Contact` is enrolled into a matching `Campaign`
   automatically when their `Opportunity` enters a pipeline stage whose
   name matches that campaign's `trigger_event`. Nothing manual is
@@ -1328,6 +1357,18 @@ below.
   guessing at an arbitrary or custom field key. Handling truly
   arbitrary per-form field mapping would need its own configuration UI
   and is explicitly out of scope for this stage.
+- **KNOWN DEFECT, to be fixed in M3: the stored Facebook connection is the
+  USER's, not a Page's.** `FacebookOAuthClientImpl::exchangeCodeForToken()`
+  stores the user id from `GET /me` as `external_account_id` and the
+  short-lived *user* access token as `access_token`. This webhook, though,
+  looks the account up by Page id (`external_account_id = page_id`) and
+  fetches the lead with that token, as described above. In production the
+  lookup would never match, and the token would expire within hours. Also
+  missing: the `leads_retrieval`/`pages_manage_metadata` scopes, choosing a
+  Page, exchanging for a Page token, subscribing the Page to the app
+  (`subscribed_apps`), and a long-lived token exchange. Tests pass only
+  because the fakes supply a Page id directly. The bullets above describe
+  the intended design, not what the code does today.
 - **`FacebookLeadsClientImpl` is UNVERIFIED against a real Facebook
   Lead Ad — no developer credentials exist for this project yet**,
   same situation and same reasoning as `FacebookOAuthClientImpl`/
@@ -1836,10 +1877,20 @@ below.
   and `SendSmsMessageTest`'s missing-contact test.
 
 ### Current state
-- **Test suite: 250 tests (925 assertions), all passing** as of the
-  SMS opt-out work. Earlier counts mentioned in sections above
-  (182, 193, 214, ...) were the totals at the time each was written.
+- **Test suite: 254 tests (943 assertions), all passing** as of the M0
+  clean-up (SMS opt-out committed, email campaign steps rejected). Earlier
+  counts mentioned in sections above (182, 193, 214, 250, ...) were the
+  totals at the time each was written.
 - **Known open items:**
+  - **Facebook Lead Ads stores the user token and user id, not a Page's**
+    (known defect, to be fixed in M3). See the Phase 9 Stage 2 section.
+  - **`locations.twilio_phone_number` drives inbound routing but nothing
+    can set it**, and outbound always uses the one global number (see
+    Phase 5a).
+  - **Roles are stored but not enforced**, and there's no team-invite flow
+    (see Phase 1b).
+  - **Queue is `database`, not Redis**, and production needs a worker
+    (see Stack).
   - **Every real third-party integration is unverified against real
     credentials** — `TwilioSmsSender`, `FacebookOAuthClientImpl`,
     `GoogleOAuthClientImpl`, `FacebookLeadsClientImpl`,
@@ -1848,8 +1899,9 @@ below.
   - **Twilio is still on a trial account**, which can only send
     pre-approved template messages, so a real custom-body outbound SMS
     has never succeeded (Phase 5a). Needs an account upgrade.
-  - **The email campaign channel only logs** (`Log::info`); no email
-    sending infrastructure exists yet (Phase 6 Stage 2).
+  - **Email is not implemented.** The email campaign channel only logs
+    (`Log::info`, Phase 6 Stage 2), and the campaign editor now rejects
+    email steps (Phase 6 Stage 1). No mail provider is configured.
   - **Public funnel submit hardening is partly done**: throttle,
     honeypot, and no session write for embeds are in. Still open: a
     separate session-free embed submit route, and putting CSRF back on
