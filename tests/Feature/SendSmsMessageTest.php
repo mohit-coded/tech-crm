@@ -71,4 +71,36 @@ class SendSmsMessageTest extends TestCase
                 && $context['error'] === 'The number is not a valid phone number.'
         );
     }
+
+    /**
+     * Normally impossible (messages.contact_id cascades on delete), but the
+     * job must not fatal if it ever happens. Same outcome as any other
+     * send failure: logged, marked failed, no exception escaping the job,
+     * and the sender never called.
+     *
+     * Simulated by pointing the in-memory model at a missing contact id
+     * (synced as original, so update() won't try to write it): deleting
+     * the contact would cascade-delete the message too, and SQLite ignores
+     * PRAGMA foreign_keys=OFF inside RefreshDatabase's transaction.
+     */
+    public function test_a_message_whose_contact_no_longer_exists_is_marked_failed_without_throwing(): void
+    {
+        Log::spy();
+
+        $message = $this->makeQueuedMessage();
+        $message->contact_id = 999999;
+        $message->syncOriginalAttribute('contact_id');
+
+        $sender = new FakeSmsSender();
+
+        (new SendSmsMessage($message))->handle($sender);
+
+        $this->assertSame([], $sender->calls);
+        $this->assertSame('failed', $message->fresh()->status);
+
+        Log::shouldHaveReceived('error')->once()->withArgs(
+            fn (string $logMessage, array $context) => $logMessage === 'SMS send failed'
+                && $context['message_id'] === $message->id
+        );
+    }
 }

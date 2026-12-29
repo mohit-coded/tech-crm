@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Models\CampaignEnrollment;
 use App\Models\CampaignStep;
 use App\Models\Message;
+use App\Services\EnrollsContacts;
 use App\Services\ResolvesMessagePlaceholders;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -38,6 +39,26 @@ class SendCampaignStep implements ShouldQueue
         $enrollment = CampaignEnrollment::find($this->enrollment->id);
 
         if (! $enrollment || $enrollment->status !== 'active') {
+            return;
+        }
+
+        if ($this->step->channel === 'sms' && $enrollment->contact->hasOptedOutOfSms()) {
+            // A STOP already cancels active enrollments (see
+            // TwilioWebhookController), so this mainly catches a contact
+            // enrolled after opting out. Record the refused send so staff
+            // can see it, then stop the chain: no SendSmsMessage, no next step.
+            Message::create([
+                'location_id' => $enrollment->location_id,
+                'contact_id' => $enrollment->contact_id,
+                'direction' => 'outbound',
+                'body' => ResolvesMessagePlaceholders::resolve($this->step->body, $enrollment->contact, $enrollment->location),
+                'status' => 'failed',
+                'failure_reason' => Message::FAILURE_OPTED_OUT,
+            ]);
+
+            $enrollment->update(['current_step_id' => $this->step->id]);
+            app(EnrollsContacts::class)->cancel($enrollment);
+
             return;
         }
 

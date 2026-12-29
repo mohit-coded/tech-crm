@@ -1752,10 +1752,93 @@ below.
   see the hard-coded-dates testing convention above for why that was
   needed at the same time.
 
+### SMS opt-out (post-Phase 9 addition)
+- **What it is:** `contacts.sms_opted_out_at` (nullable timestamp,
+  `datetime` cast, `Contact::hasOptedOutOfSms()`). Set when a contact
+  texts an opt-out keyword to their location's Twilio number, cleared
+  when they text an opt-in keyword. Non-null means we never send them
+  SMS.
+- **Keywords, handled in `TwilioWebhookController::applyOptOutKeyword()`:**
+  - Opt-out: `STOP`, `STOPALL`, `UNSUBSCRIBE`, `CANCEL`, `END`, `QUIT`.
+    Sets `sms_opted_out_at = now()` and cancels every active
+    `CampaignEnrollment` for that contact via `EnrollsContacts::cancel()`.
+  - Opt-in: `START`, `UNSTOP`. Clears `sms_opted_out_at`.
+  - The inbound message is always stored as a normal `received` Message
+    first, keyword or not.
+- **Whole-message-only rule:** a keyword counts only if it is the
+  entire message after `trim()` + `strtoupper()`. `"  stop \n"` opts
+  out; `"STOP please"`, `"Stop!"` and `"please don't stop texting me"`
+  do not. **Known limit:** free-text opt-outs ("stop texting me",
+  "take me off your list") are not auto-detected. Handling those needs
+  a staff review flow (flag likely opt-outs in the inbox) and a
+  compliance check (TCPA/CTIA, and the carrier rules for the sending
+  number type) **before real customers are texted**.
+- **Why `YES` is not an opt-in,** although Twilio's own Advanced
+  Opt-Out treats it as one: a stray "yes" (to anything, from anyone)
+  must never re-subscribe someone who texted STOP. Being stricter than
+  Twilio is the safe direction. The worst case is a contact having to
+  text START. `SmsOptOutTest` asserts that "YES" leaves an opted-out
+  contact opted out.
+- **The three blocked send paths.** Each checks `hasOptedOutOfSms()`
+  and never calls the `SmsSender`:
+  - **Manual send** (`MessageController@store`, the Conversations
+    inbox): refused before any Message is created, with a validation
+    error on `body` that the staff user sees under the message box.
+  - **`SendCampaignStep`** (SMS steps only): creates the Message as
+    `failed` with `failure_reason = 'contact opted out'`, cancels the
+    enrollment, and dispatches neither `SendSmsMessage` nor the next
+    step. A STOP already cancels active enrollments, so this mainly
+    catches a contact enrolled after opting out.
+  - **`SendSmsMessage`**: re-reads the contact when the job runs (not
+    the copy from when it was queued), so a STOP that arrives after
+    queueing still blocks the send. It marks the Message `failed` with
+    the same `failure_reason` and logs at `info` (an expected outcome,
+    not an error). A missing contact (shouldn't happen: `contact_id`
+    cascades on delete) is logged as `SMS send failed` and marked
+    `failed` without throwing, the same result the code had before the
+    opt-out check, when the null surfaced inside the send `try/catch`.
+- **`messages.failure_reason`** (nullable string, added with this
+  feature): why a Message is `failed`, when we know. Only set for
+  opt-out refusals (`Message::FAILURE_OPTED_OUT`). Twilio send failures
+  still only log their error. The conversation view shows failed
+  outbound messages as "Not sent: <reason>".
+- **UI:** `<x-sms-opted-out-badge :contact="$contact" />` ("Opted out
+  of SMS", with the opt-out date as a tooltip) in the conversation
+  header, on the contacts list next to the phone number, and on the
+  contact edit page (there is no contact show page).
+- **Tenant scoping:** the webhook only ever acts on the contact it
+  already resolves with an explicit `where('location_id', ...)` for the
+  location that owns the `To` number, and the enrollment query is
+  scoped the same way. Another location's contact with the same phone
+  number is never touched (tested). Never replace these with an
+  unscoped lookup: `BelongsToLocation` is inert on this route (no
+  authenticated user).
+- **GOTCHA, webhook input trimming:** Laravel's global `TrimStrings`
+  and `ConvertEmptyStringsToNull` middleware run *before*
+  `VerifyTwilioSignature`, which validates against `$request->post()`.
+  So any genuine inbound SMS with leading/trailing whitespace
+  (`"STOP "`, a trailing newline) or an empty param had its signature
+  checked against rewritten data, got a **403, and was lost**. This
+  predates the opt-out work; it surfaced when the `"  stop \n"` test
+  failed with a 403. Fix in `bootstrap/app.php`: `webhooks/twilio/*` is
+  exempt from both (`trimStrings(except: [...])` /
+  `convertEmptyStringsToNull(except: [...])`). Any future
+  signature-verified webhook that signs over form params needs the
+  same exemption. `TwilioWebhookTest` has a regression test, plus one
+  proving other routes still trim.
+- Covered by `tests/Feature/SmsOptOutTest.php` (27 cases, many from
+  data providers: each opt-out keyword, lowercase/whitespace and mixed
+  case, STOP from an unknown number, START/UNSTOP re-opt-in, YES not
+  re-opting-in, enrollment cancellation (only active ones, only that
+  contact's), cross-tenant same-phone isolation, sentences merely
+  containing a keyword, all three send guards including the send-time
+  re-check, and the badges); the two `TwilioWebhookTest` trimming tests;
+  and `SendSmsMessageTest`'s missing-contact test.
+
 ### Current state
-- **Test suite: 214 tests (761 assertions), all passing** as of the
-  past-date booking fix. Earlier counts mentioned in sections above
-  (182, 193, ...) were the totals at the time each was written.
+- **Test suite: 250 tests (925 assertions), all passing** as of the
+  SMS opt-out work. Earlier counts mentioned in sections above
+  (182, 193, 214, ...) were the totals at the time each was written.
 - **Known open items:**
   - **Every real third-party integration is unverified against real
     credentials** — `TwilioSmsSender`, `FacebookOAuthClientImpl`,
@@ -1771,5 +1854,9 @@ below.
     honeypot, and no session write for embeds are in. Still open: a
     separate session-free embed submit route, and putting CSRF back on
     the full-page submit (see the embed widget caveat above).
+  - **SMS opt-out only recognises exact keywords** (STOP, START, ...).
+    Free-text opt-outs need a review flow, and the whole feature needs
+    a compliance check before real customers are texted (see the SMS
+    opt-out section above).
   - **Phase 8 Stages 2-4** (lead source breakdown, campaign performance,
     appointment funnel) are still open.

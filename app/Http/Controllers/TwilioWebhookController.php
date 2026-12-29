@@ -2,14 +2,26 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\CampaignEnrollment;
 use App\Models\Contact;
 use App\Models\Location;
 use App\Models\Message;
+use App\Services\EnrollsContacts;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
 class TwilioWebhookController extends Controller
 {
+    /** Standard carrier opt-out keywords (matched whole-message only). */
+    private const OPT_OUT_KEYWORDS = ['STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL', 'END', 'QUIT'];
+
+    /**
+     * Re-subscribe keywords; clear a previous opt-out. Deliberately
+     * stricter than Twilio's own list: no YES, because a stray "yes"
+     * (to anything) must never re-subscribe someone who texted STOP.
+     */
+    private const OPT_IN_KEYWORDS = ['START', 'UNSTOP'];
+
     public function sms(Request $request): Response
     {
         $to = (string) $request->input('To');
@@ -49,16 +61,59 @@ class TwilioWebhookController extends Controller
             ]);
         }
 
+        $body = (string) $request->input('Body');
+
         Message::create([
             'location_id' => $location->id,
             'contact_id' => $contact->id,
             'direction' => 'inbound',
-            'body' => (string) $request->input('Body'),
+            'body' => $body,
             'twilio_sid' => $request->input('MessageSid'),
             'status' => 'received',
         ]);
 
+        $this->applyOptOutKeyword($contact, $body);
+
         return $this->emptyTwiml();
+    }
+
+    /**
+     * STOP/START handling. Only a message that is exactly a keyword
+     * (ignoring case and surrounding whitespace) counts, so "please don't
+     * stop texting me" changes nothing. $contact was resolved above
+     * scoped to this location, so another tenant's contact with the same
+     * phone number is never touched.
+     *
+     * Twilio's own Advanced Opt-Out also blocks sends to a number that
+     * texted STOP to our number, at their end; this is our record of it,
+     * so we stop trying (and show staff why) instead of hitting Twilio
+     * errors.
+     */
+    private function applyOptOutKeyword(Contact $contact, string $body): void
+    {
+        $keyword = strtoupper(trim($body));
+
+        if (in_array($keyword, self::OPT_OUT_KEYWORDS, true)) {
+            $contact->update(['sms_opted_out_at' => now()]);
+
+            // Explicit location_id, same discipline as the contact lookup:
+            // no authenticated user here, so BelongsToLocation is inert.
+            $enrollments = CampaignEnrollment::where('location_id', $contact->location_id)
+                ->where('contact_id', $contact->id)
+                ->where('status', 'active')
+                ->get();
+
+            $enroller = app(EnrollsContacts::class);
+            foreach ($enrollments as $enrollment) {
+                $enroller->cancel($enrollment);
+            }
+
+            return;
+        }
+
+        if (in_array($keyword, self::OPT_IN_KEYWORDS, true)) {
+            $contact->update(['sms_opted_out_at' => null]);
+        }
     }
 
     /**

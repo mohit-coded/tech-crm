@@ -1,7 +1,8 @@
 <x-app-layout>
     <x-slot name="header">
-        <h2 class="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight">
+        <h2 class="font-semibold text-xl text-gray-800 dark:text-gray-200 leading-tight flex items-center gap-2">
             {{ trim($contact->first_name.' '.$contact->last_name) }}
+            <x-sms-opted-out-badge :contact="$contact" />
         </h2>
     </x-slot>
 
@@ -22,6 +23,9 @@
                                     <p>{{ $message->body }}</p>
                                     <p class="mt-1 text-xs {{ $message->direction === 'outbound' ? 'text-indigo-100' : 'text-gray-500 dark:text-gray-400' }}">
                                         {{ $message->created_at->format('M j, g:i A') }}
+                                        @if ($message->status === 'failed')
+                                            · {{ $message->failure_reason ? __('Not sent: :reason', ['reason' => $message->failure_reason]) : __('Not sent') }}
+                                        @endif
                                     </p>
                                 </div>
                             </div>

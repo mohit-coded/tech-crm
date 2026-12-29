@@ -37,6 +37,16 @@ return Application::configure(basePath: dirname(__DIR__))
             'f/*/submit',
         ]);
 
+        // VerifyTwilioSignature signs $request->post(), which must be
+        // exactly what Twilio sent. The global TrimStrings and
+        // ConvertEmptyStringsToNull middleware run first and would
+        // otherwise rewrite it ("STOP\n" -> "STOP", "" -> null), so any
+        // inbound SMS with leading/trailing whitespace failed the
+        // signature check with a 403 and was lost.
+        $isTwilioWebhook = fn (\Illuminate\Http\Request $request) => $request->is('webhooks/twilio/*');
+        $middleware->trimStrings(except: [$isTwilioWebhook]);
+        $middleware->convertEmptyStringsToNull(except: [$isTwilioWebhook]);
+
         // Clickjacking protection. Laravel's default 'web' group does not
         // include FrameGuard, so before this every page could be framed
         // by any site. Appending it here sends X-Frame-Options: SAMEORIGIN

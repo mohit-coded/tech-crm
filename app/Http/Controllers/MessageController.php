@@ -32,6 +32,15 @@ class MessageController extends Controller
         // any Message is ever created.
         $contact = Contact::findOrFail($validated['contact_id']);
 
+        // Refused up front with a visible error, not queued-then-failed,
+        // so the staff user knows immediately that it didn't go out.
+        // SendSmsMessage re-checks at send time as the backstop.
+        if ($contact->hasOptedOutOfSms()) {
+            return redirect()->back()
+                ->withErrors(['body' => __('This contact has opted out of SMS (they texted STOP). They need to text START to receive messages again.')])
+                ->withInput();
+        }
+
         $message = Message::create([
             'location_id' => Auth::user()->current_location_id,
             'contact_id' => $contact->id,

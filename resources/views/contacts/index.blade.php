@@ -41,7 +41,10 @@
                                         <tr>
                                             <td class="py-2 pr-4">{{ trim($contact->first_name.' '.$contact->last_name) }}</td>
                                             <td class="py-2 pr-4">{{ $contact->email ?? '—' }}</td>
-                                            <td class="py-2 pr-4">{{ $contact->phone ?? '—' }}</td>
+                                            <td class="py-2 pr-4">
+                                                {{ $contact->phone ?? '—' }}
+                                                <x-sms-opted-out-badge :contact="$contact" class="ms-1" />
+                                            </td>
                                             <td class="py-2 pr-4 text-right whitespace-nowrap">
                                                 <a href="{{ route('contacts.edit', $contact) }}" class="underline text-indigo-600 dark:text-indigo-400 hover:text-indigo-900 dark:hover:text-indigo-200">
                                                     {{ __('Edit') }}

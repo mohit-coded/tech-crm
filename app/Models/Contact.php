@@ -25,7 +25,25 @@ class Contact extends Model
         'last_name',
         'email',
         'phone',
+        'sms_opted_out_at',
     ];
+
+    protected function casts(): array
+    {
+        return [
+            'sms_opted_out_at' => 'datetime',
+        ];
+    }
+
+    /**
+     * True once the contact has texted STOP (or another opt-out keyword)
+     * and not since texted START. Every outbound SMS path checks this:
+     * MessageController (manual send), SendCampaignStep, SendSmsMessage.
+     */
+    public function hasOptedOutOfSms(): bool
+    {
+        return $this->sms_opted_out_at !== null;
+    }
 
     /**
      * The Funnel this Contact was captured through, if any — null for

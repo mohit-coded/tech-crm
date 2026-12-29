@@ -191,4 +191,45 @@ class TwilioWebhookTest extends TestCase
         $this->assertSame(0, Message::withoutGlobalScopes()->where('location_id', $locationB->id)->count());
         $this->assertSame('Existing B Contact', $contactInB->fresh()->first_name);
     }
+
+    /**
+     * Regression: the global TrimStrings / ConvertEmptyStringsToNull
+     * middleware used to rewrite the POST params before
+     * VerifyTwilioSignature saw them, so a genuine Twilio request with
+     * whitespace around the Body (or any empty param) failed the signature
+     * check with a 403 and the message was dropped.
+     */
+    public function test_a_body_with_surrounding_whitespace_and_empty_params_passes_the_signature_check_unmodified(): void
+    {
+        Location::factory()->create(['twilio_phone_number' => '+15551234567']);
+
+        $params = [
+            'To' => '+15551234567',
+            'From' => '+15559876543',
+            'Body' => "  See you at 3 \n",
+            'MessageSid' => 'SM00000000000000000000000000009',
+            'FromCity' => '',
+        ];
+
+        $this->withHeaders(['X-Twilio-Signature' => $this->signFor($this->webhookUrl(), $params)])
+            ->post('/webhooks/twilio/sms', $params)
+            ->assertOk();
+
+        $this->assertSame("  See you at 3 \n", Message::withoutGlobalScopes()->sole()->body);
+    }
+
+    public function test_other_routes_still_trim_input(): void
+    {
+        $location = Location::factory()->create();
+        $user = \App\Models\User::factory()->create(['current_location_id' => $location->id]);
+        $user->locations()->attach($location->id, ['role' => 'owner']);
+
+        $this->actingAs($user)->post(route('contacts.store'), [
+            'first_name' => '  Padded  ',
+            'email' => 'padded@example.com',
+            'phone' => '+15550001111',
+        ]);
+
+        $this->assertSame('Padded', Contact::withoutGlobalScopes()->sole()->first_name);
+    }
 }
