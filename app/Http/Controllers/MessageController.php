@@ -12,8 +12,10 @@ use Illuminate\Support\Facades\Auth;
 class MessageController extends Controller
 {
     /**
-     * No view yet (Part C) — just the endpoint: create a queued
-     * outbound Message and dispatch the job that actually sends it.
+     * Manual send from the conversation thread's form
+     * (conversations/show.blade.php): create a queued outbound Message
+     * and dispatch the job that actually sends it, then redirect back
+     * to the thread.
      */
     public function store(Request $request): RedirectResponse
     {

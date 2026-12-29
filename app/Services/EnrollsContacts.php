@@ -8,10 +8,12 @@ use App\Models\CampaignEnrollment;
 use App\Models\Contact;
 
 /**
- * Stage 2 of Campaigns: nothing calls enroll() automatically yet (no
- * trigger/auto-enrollment — that's Stage 3), but once something does,
- * it may run from a queued job or event listener with no authenticated
- * user, so location_id is always set explicitly here, never via
+ * Enrolls a contact in a campaign and cancels an enrollment. enroll() is
+ * called by the trigger listeners (EnrollContactsOnStageEntry,
+ * EnrollContactsOnAppointmentCompletion); cancel() by the Twilio STOP
+ * handler and SendCampaignStep's opt-out guard. Those can run with no
+ * authenticated user (public routes, webhooks, queued jobs), so
+ * location_id is always set explicitly here, never via
  * BelongsToLocation's creating() auto-fill.
  */
 class EnrollsContacts
